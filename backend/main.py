@@ -7,7 +7,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "companies.db"
+import os
+
+DB_PATH = Path(
+    os.getenv("DB_PATH", str(BASE_DIR / "companies.db"))
+)
 
 app = FastAPI(
     title="CIN Checker API",
