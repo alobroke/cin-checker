@@ -1,129 +1,112 @@
 
-import csv
+import os
 import sqlite3
 from pathlib import Path
 
-CSV_FILE = Path("../company_master_data_2026-12-30.csv")
-DB_FILE = Path("companies.db")
+import psycopg
+
+BASE_DIR = Path(__file__).resolve().parent
+SQLITE_DB = BASE_DIR / "companies.db"
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 BATCH_SIZE = 5000
 
-def clean(value):
-    return value.strip() if value else ""
+COLUMNS = (
+    "cin",
+    "company_name",
+    "registration_date",
+    "company_category",
+    "company_class",
+    "listing_status",
+    "authorized_capital",
+    "paidup_capital",
+    "roc",
+    "address",
+    "pin_code",
+    "state",
+    "company_status",
+    "sub_category",
+    "industrial_classification",
+)
+
 
 def main():
-    if not CSV_FILE.exists():
-        raise FileNotFoundError(f"CSV file not found: {CSV_FILE.resolve()}")
+    if not SQLITE_DB.exists():
+        raise FileNotFoundError(f"SQLite database not found: {SQLITE_DB}")
 
-    connection = sqlite3.connect(DB_FILE)
-    cursor = connection.cursor()
+    if not DATABASE_URL:
+        raise ValueError("DATABASE_URL environment variable is missing")
 
-    cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.execute("PRAGMA synchronous=NORMAL")
+    sqlite_conn = sqlite3.connect(SQLITE_DB)
+    sqlite_cursor = sqlite_conn.cursor()
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS companies (
-            cin TEXT PRIMARY KEY,
-            company_name TEXT,
-            registration_date TEXT,
-            company_category TEXT,
-            company_class TEXT,
-            listing_status TEXT,
-            authorized_capital REAL,
-            paidup_capital REAL,
-            roc TEXT,
-            address TEXT,
-            pin_code TEXT,
-            state TEXT,
-            company_status TEXT,
-            sub_category TEXT,
-            industrial_classification TEXT
-        )
-    """)
+    with psycopg.connect(DATABASE_URL) as pg_conn:
+        with pg_conn.cursor() as pg_cursor:
 
-    insert_query = """
-        INSERT OR IGNORE INTO companies VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        )
-    """
+            pg_cursor.execute("""
+                CREATE TABLE IF NOT EXISTS companies (
+                    cin TEXT PRIMARY KEY,
+                    company_name TEXT,
+                    registration_date TEXT,
+                    company_category TEXT,
+                    company_class TEXT,
+                    listing_status TEXT,
+                    authorized_capital DOUBLE PRECISION,
+                    paidup_capital DOUBLE PRECISION,
+                    roc TEXT,
+                    address TEXT,
+                    pin_code TEXT,
+                    state TEXT,
+                    company_status TEXT,
+                    sub_category TEXT,
+                    industrial_classification TEXT
+                )
+            """)
 
-    total = 0
-    inserted = 0
-    duplicates = 0
-    batch = []
+            # Start with a clean table for this migration.
+            pg_cursor.execute("TRUNCATE TABLE companies")
 
-    with CSV_FILE.open(
-        "r", encoding="utf-8-sig", newline=""
-    ) as file:
+            columns_sql = ", ".join(COLUMNS)
 
-        reader = csv.DictReader(file)
-
-        for row in reader:
-            cin = clean(row.get("CIN")).upper()
-
-            if not cin:
-                continue
-
-            def number(value):
-                try:
-                    return float(value) if value else None
-                except ValueError:
-                    return None
-
-            record = (
-                cin,
-                clean(row.get("Company Name")),
-                clean(row.get("Company Registration Date")),
-                clean(row.get("Company Category")),
-                clean(row.get("Company Class")),
-                clean(row.get("Listing Status")),
-                number(row.get("Authorized Capital")),
-                number(row.get("Paidup Capital")),
-                clean(row.get("Company ROC")),
-                clean(row.get("Company Address")),
-                clean(row.get("Pin Code")),
-                clean(row.get("Company State")),
-                clean(row.get("Company Status")),
-                clean(row.get("Company Sub Category")),
-                clean(row.get("Company Industrial Classification")),
+            copy_sql = (
+                f"COPY companies ({columns_sql}) "
+                "FROM STDIN"
             )
 
-            batch.append(record)
-            total += 1
+            total = 0
 
-            if len(batch) >= BATCH_SIZE:
-                cursor.executemany(insert_query, batch)
-                inserted += cursor.rowcount
-                duplicates += len(batch) - cursor.rowcount
-                connection.commit()
-                batch.clear()
+            sqlite_cursor.execute(
+                "SELECT * FROM companies"
+            )
 
-                print(f"Processed {total:,} records...")
+            with pg_cursor.copy(copy_sql) as copy:
+                while True:
+                    batch = sqlite_cursor.fetchmany(BATCH_SIZE)
 
-        if batch:
-            cursor.executemany(insert_query, batch)
-            inserted += cursor.rowcount
-            duplicates += len(batch) - cursor.rowcount
-            connection.commit()
+                    if not batch:
+                        break
 
-    cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_company_name
-        ON companies(company_name)
-    """)
+                    for record in batch:
+                        copy.write_row(record)
 
-    connection.commit()
+                    total += len(batch)
+                    print(f"Transferred {total:,} records...")
 
-    cursor.execute("SELECT COUNT(*) FROM companies")
-    unique_count = cursor.fetchone()[0]
+            pg_cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_company_name
+                ON companies(company_name)
+            """)
 
-    print("\nImport completed!")
-    print(f"Total CSV records: {total:,}")
-    print(f"Inserted records: {inserted:,}")
-    print(f"Duplicate CIN records skipped: {duplicates:,}")
-    print(f"Unique companies in database: {unique_count:,}")
-    print(f"Database: {DB_FILE.resolve()}")
+            pg_cursor.execute(
+                "SELECT COUNT(*) FROM companies"
+            )
+            count = pg_cursor.fetchone()[0]
 
-    connection.close()
+    sqlite_conn.close()
+
+    print("\nMigration completed!")
+    print(f"Records transferred: {total:,}")
+    print(f"Records in Neon: {count:,}")
 
 
 if __name__ == "__main__":

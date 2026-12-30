@@ -1,30 +1,28 @@
+
 import os
-import secrets
-import shutil
-import sqlite3
-from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+import psycopg
+from psycopg.rows import dict_row
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-BASE_DIR = Path(__file__).resolve().parent
-
-
-DB_PATH = Path(
-    os.getenv("DB_PATH", str(BASE_DIR / "companies.db"))
-)
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 app = FastAPI(
     title="CIN Checker API",
     description="MCA Company Master Data verification API",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://cin-checker-gilt.vercel.app",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -36,9 +34,17 @@ class BulkRequest(BaseModel):
 
 
 def get_db():
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-    return connection
+    if not DATABASE_URL:
+        raise HTTPException(
+            status_code=503,
+            detail="DATABASE_URL is not configured",
+        )
+
+    return psycopg.connect(
+        DATABASE_URL,
+        row_factory=dict_row,
+        connect_timeout=10,
+    )
 
 
 def normalize(cin: str) -> str:
@@ -47,7 +53,7 @@ def normalize(cin: str) -> str:
 
 def find_company(cursor, cin: str):
     cursor.execute(
-        "SELECT * FROM companies WHERE cin = ?",
+        "SELECT * FROM companies WHERE cin = %s",
         (cin,),
     )
     row = cursor.fetchone()
@@ -81,20 +87,25 @@ def find_company(cursor, cin: str):
 
 @app.get("/health")
 def health():
-    if not DB_PATH.exists():
-        raise HTTPException(status_code=503, detail="Database not found")
+    try:
+        with get_db() as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) AS total FROM companies"
+            ).fetchone()["total"]
 
-    connection = get_db()
-    count = connection.execute(
-        "SELECT COUNT(*) FROM companies"
-    ).fetchone()[0]
-    connection.close()
+        return {
+            "status": "healthy",
+            "database": "Neon PostgreSQL",
+            "company_records": count,
+        }
 
-    return {
-        "status": "healthy",
-        "database": "connected",
-        "company_records": count,
-    }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Database connection failed: {str(exc)}",
+        ) from exc
 
 
 @app.get("/company/{cin}")
@@ -107,73 +118,54 @@ def get_company(cin: str):
             detail="CIN must contain 21 characters",
         )
 
-    connection = get_db()
-
     try:
-        result = find_company(connection.cursor(), cin)
-        return result
-    finally:
-        connection.close()
+        with get_db() as connection:
+            return find_company(connection.cursor(), cin)
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Company lookup failed",
+        ) from exc
 
 
 @app.post("/companies/bulk")
 def get_companies(request: BulkRequest):
-    connection = get_db()
-
     try:
-        cursor = connection.cursor()
-        results = []
+        with get_db() as connection:
+            cursor = connection.cursor()
+            results = []
 
-        for raw_cin in request.cins:
-            cin = normalize(raw_cin)
+            for raw_cin in request.cins:
+                cin = normalize(raw_cin)
 
-            if len(cin) != 21:
-                results.append({
-                    "cin": cin,
-                    "verified": False,
-                    "message": "CIN must contain 21 characters",
-                })
-                continue
+                if len(cin) != 21:
+                    results.append({
+                        "cin": cin,
+                        "verified": False,
+                        "message": "CIN must contain 21 characters",
+                    })
+                    continue
 
-            results.append(find_company(cursor, cin))
+                results.append(find_company(cursor, cin))
 
-        return {
-            "total": len(results),
-            "verified": sum(1 for item in results if item["verified"]),
-            "unverified": sum(1 for item in results if not item["verified"]),
-            "results": results,
-        }
-    finally:
-        connection.close()
-@app.post("/admin/upload-database")
-def upload_database(
-    file: Annotated[UploadFile, File()],
-    x_upload_token: Annotated[str, Header()],
-):
-    expected_token = os.getenv("UPLOAD_TOKEN", "")
+            return {
+                "total": len(results),
+                "verified": sum(
+                    1 for item in results if item["verified"]
+                ),
+                "unverified": sum(
+                    1 for item in results if not item["verified"]
+                ),
+                "results": results,
+            }
 
-    if not expected_token or not secrets.compare_digest(
-        x_upload_token, expected_token
-    ):
-        raise HTTPException(status_code=403, detail="Unauthorized")
-
-    if file.filename != "companies.db":
-        raise HTTPException(status_code=400, detail="Invalid filename")
-
-    destination = Path("/var/data/companies.db")
-    temporary = Path("/var/data/companies.db.uploading")
-
-    try:
-        with temporary.open("wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        os.replace(temporary, destination)
-
-        return {
-            "message": "Database uploaded successfully",
-            "size_bytes": destination.stat().st_size,
-        }
-
-    finally:
-        temporary.unlink(missing_ok=True)
-        file.file.close()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Bulk company lookup failed",
+        ) from exc
