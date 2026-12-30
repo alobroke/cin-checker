@@ -1,13 +1,16 @@
-
+import os
+import secrets
+import shutil
 import sqlite3
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
-import os
+
 
 DB_PATH = Path(
     os.getenv("DB_PATH", str(BASE_DIR / "companies.db"))
@@ -142,3 +145,35 @@ def get_companies(request: BulkRequest):
         }
     finally:
         connection.close()
+@app.post("/admin/upload-database")
+def upload_database(
+    file: Annotated[UploadFile, File()],
+    x_upload_token: Annotated[str, Header()],
+):
+    expected_token = os.getenv("UPLOAD_TOKEN", "")
+
+    if not expected_token or not secrets.compare_digest(
+        x_upload_token, expected_token
+    ):
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    if file.filename != "companies.db":
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
+    destination = Path("/var/data/companies.db")
+    temporary = Path("/var/data/companies.db.uploading")
+
+    try:
+        with temporary.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        os.replace(temporary, destination)
+
+        return {
+            "message": "Database uploaded successfully",
+            "size_bytes": destination.stat().st_size,
+        }
+
+    finally:
+        temporary.unlink(missing_ok=True)
+        file.file.close()
