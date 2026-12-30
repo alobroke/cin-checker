@@ -1,0 +1,21 @@
+
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Database and large datasets
+backend/*.db
+backend/*.db-shm
+backend/*.db-wal
+*.csv
+
+# OS
+.DS_Store
+Thumbs.db
