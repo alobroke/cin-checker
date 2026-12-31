@@ -19,9 +19,14 @@ export interface CompanyRecord {
   message?: string;
 }
 
-const API_URL = import.meta.env.VITE_API_URL;
+const API_URL = (
+  import.meta.env.VITE_API_URL ||
+  "https://cin-checker-le1q.onrender.com"
+).replace(/\/+$/, "");
 
-export async function verifyCompany(cin: string): Promise<CompanyRecord> {
+export async function verifyCompany(
+  cin: string
+): Promise<CompanyRecord> {
   const response = await fetch(
     `${API_URL}/company/${encodeURIComponent(cin)}`
   );
