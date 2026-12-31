@@ -40,9 +40,10 @@ def main():
     sqlite_conn = sqlite3.connect(SQLITE_DB)
     sqlite_cursor = sqlite_conn.cursor()
 
-    with psycopg.connect(DATABASE_URL) as pg_conn:
-        with pg_conn.cursor() as pg_cursor:
-
+    with (
+    psycopg.connect(DATABASE_URL) as pg_conn,
+    pg_conn.cursor() as pg_cursor,
+):
             pg_cursor.execute("""
                 CREATE TABLE IF NOT EXISTS companies (
                     cin TEXT PRIMARY KEY,

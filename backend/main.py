@@ -1,11 +1,10 @@
 
 import os
-from typing import Annotated
 
 import psycopg
-from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -104,7 +103,7 @@ def health():
     except Exception as exc:
         raise HTTPException(
             status_code=503,
-            detail=f"Database connection failed: {str(exc)}",
+            detail=f"Database connection failed: {exc!s}",
         ) from exc
 
 
