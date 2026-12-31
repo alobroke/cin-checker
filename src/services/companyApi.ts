@@ -56,3 +56,31 @@ export async function verifyCompanies(
   const data = await response.json();
   return data.results;
 }
+
+export interface LLPRecord {
+  llpin: string;
+  verified: boolean;
+  llp_name?: string;
+  registration_date?: string;
+  roc?: string;
+  state?: string;
+  district?: string;
+  status?: string;
+  industrial_classification?: string;
+  address?: string;
+  message?: string;
+}
+
+export async function verifyLLP(
+  llpin: string
+): Promise<LLPRecord> {
+  const response = await fetch(
+    `${API_URL}/llp/${encodeURIComponent(llpin)}`
+  );
+
+  if (!response.ok) {
+    throw new Error(`LLP API request failed: ${response.status}`);
+  }
+
+  return response.json();
+}

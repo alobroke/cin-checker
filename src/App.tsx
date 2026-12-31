@@ -11,7 +11,10 @@ import ExportButton from "./components/ExportButton";
 
 import { validateIdentifier } from "./engine/identifierValidator";
 import { extractIdentifiers } from "./utils/normalize";
-import { verifyCompanies } from "./services/companyApi";
+import {
+  verifyCompanies,
+  verifyLLP,
+} from "./services/companyApi";
 
 import type {
   ValidationResult,
@@ -58,23 +61,73 @@ function App() {
       )
       .map((result) => result.normalizedInput);
 
-    try {
-      let companyRecords: Awaited<ReturnType<typeof verifyCompanies>> = [];
+    const validLlps = localResults
+      .filter(
+        (result) =>
+          result.identifierType === "LLPIN" &&
+          result.status === "UNVERIFIED" &&
+          result.errors.length === 0
+      )
+      .map((result) => result.normalizedInput);
 
-      if (validCins.length > 0) {
+    let companyRecords: Awaited<
+      ReturnType<typeof verifyCompanies>
+    > = [];
+
+    const llpRecords: Awaited<
+      ReturnType<typeof verifyLLP>
+    >[] = [];
+
+    const errors: string[] = [];
+
+    // Verify CIN records independently.
+    if (validCins.length > 0) {
+      try {
         companyRecords = await verifyCompanies(validCins);
+      } catch (error) {
+        console.error("CIN verification error:", error);
+        errors.push("Company database connection failed.");
       }
+    }
 
-      const recordMap = new Map(
-        companyRecords.map((record) => [record.cin, record])
+    // Verify LLPIN records independently.
+    if (validLlps.length > 0) {
+      const responses = await Promise.allSettled(
+        validLlps.map((llpin) => verifyLLP(llpin))
       );
 
-      const finalResults: ValidationResult[] = localResults.map((result) => {
-        if (result.identifierType !== "CIN") {
+      responses.forEach((response) => {
+        if (response.status === "fulfilled") {
+          llpRecords.push(response.value);
+        } else {
+          console.error("LLPIN verification error:", response.reason);
+        }
+      });
+
+      if (responses.some((response) => response.status === "rejected")) {
+        errors.push("LLP database connection failed.");
+      }
+    }
+
+    const companyMap = new Map(
+      companyRecords.map((record) => [record.cin, record])
+    );
+
+    const llpMap = new Map(
+      llpRecords.map((record) => [
+        record.llpin.replace(/-/g, ""),
+        record,
+      ])
+    );
+
+    const finalResults: ValidationResult[] = localResults.map((result) => {
+      // CIN registry verification.
+      if (result.identifierType === "CIN") {
+        if (result.errors.length > 0) {
           return result;
         }
 
-        const company = recordMap.get(result.normalizedInput);
+        const company = companyMap.get(result.normalizedInput);
 
         if (!company?.verified) {
           return {
@@ -106,18 +159,57 @@ function App() {
             paidUpCapital: company.paidup_capital,
           },
         };
-      });
+      }
 
-      setResults(finalResults);
-    } catch (error) {
-      console.error("MCA verification error:", error);
-      setResults(localResults);
+      // LLPIN registry verification.
+      if (result.identifierType === "LLPIN") {
+        if (result.errors.length > 0) {
+          return result;
+        }
+
+        const llp = llpMap.get(
+          result.normalizedInput.replace(/-/g, "")
+        );
+
+        if (!llp?.verified) {
+          return {
+            ...result,
+            status: "UNVERIFIED",
+            registryVerified: false,
+          };
+        }
+
+        return {
+          ...result,
+          status: "VALID",
+          registryVerified: true,
+          companyDetails: {
+            cin: llp.llpin,
+            companyName: llp.llp_name ?? "Unknown",
+            incorporationDate: llp.registration_date,
+            companyType: "Limited Liability Partnership",
+            listingStatus: "Unlisted",
+            state: llp.state ?? "Unknown",
+            industryCode: llp.industrial_classification ?? "",
+            rocCode: llp.roc ?? "",
+            companyStatus: llp.status,
+            registeredAddress: llp.address,
+          },
+        };
+      }
+
+      return result;
+    });
+
+    setResults(finalResults);
+
+    if (errors.length > 0) {
       setApiError(
-        "Company database connection failed. Showing format-validation results only."
+        `${errors.join(" ")} Some identifiers may show format-only results.`
       );
-    } finally {
-      setLoading(false);
     }
+
+    setLoading(false);
   }
 
   return (
@@ -141,8 +233,9 @@ function App() {
           </h1>
 
           <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600 sm:text-base">
-            Validate Corporate Identification Numbers and verify company
-            records against the MCA Company Master Data.
+            Validate Corporate Identification Numbers and Limited
+            Liability Partnership Identification Numbers against
+            imported MCA Company and LLP Master Data.
           </p>
         </section>
 
@@ -169,6 +262,7 @@ function App() {
                 <h2 className="text-lg font-bold">
                   Validation Overview
                 </h2>
+
                 <ExportButton results={results} />
               </div>
 
@@ -177,9 +271,12 @@ function App() {
 
             <section className="mb-8">
               <div className="mb-4">
-                <h2 className="text-lg font-bold">Detailed Results</h2>
+                <h2 className="text-lg font-bold">
+                  Detailed Results
+                </h2>
+
                 <p className="mt-1 text-sm text-slate-500">
-                  Review identifier validity and available company information.
+                  Review identifier validity and available registry information.
                 </p>
               </div>
 
@@ -201,18 +298,22 @@ function App() {
 
         <section className="rounded-xl border border-blue-100 bg-blue-50 p-4">
           <div className="flex items-start gap-3">
-            <Info className="mt-0.5 shrink-0 text-blue-600" size={19} />
+            <Info
+              className="mt-0.5 shrink-0 text-blue-600"
+              size={19}
+            />
 
             <div>
               <h3 className="text-sm font-semibold text-blue-900">
                 Verification information
               </h3>
+
               <p className="mt-1 text-xs leading-5 text-blue-800 sm:text-sm">
-                CIN verification is based on an exact match in the imported
-                MCA Company Master Data. A missing match means the record
-                was not found in this dataset; it does not conclusively
-                establish that the company does not exist. LLPIN validation
-                currently checks format only.
+                CIN and LLPIN verification are based on exact matches
+                in the imported MCA Company and LLP Master Data.
+                A missing match means the record was not found in
+                the imported dataset; it does not conclusively
+                establish that the entity does not exist.
               </p>
             </div>
           </div>
