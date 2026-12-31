@@ -168,3 +168,54 @@ def get_companies(request: BulkRequest):
             status_code=500,
             detail="Bulk company lookup failed",
         ) from exc
+
+@app.get("/llp/{llpin}")
+def get_llp(llpin: str):
+    llpin = normalize(llpin)
+
+    # Accept both ABC-1234 and ABC1234
+    llpin = llpin.replace("-", "")
+
+    if len(llpin) != 7 or not llpin.isalnum():
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid LLPIN format",
+        )
+
+    try:
+        with get_db() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM llps
+                WHERE REPLACE(llpin, '-', '') = %s
+                """,
+                (llpin,),
+            ).fetchone()
+
+            if not row:
+                return {
+                    "llpin": llpin,
+                    "verified": False,
+                    "message": "LLPIN not found in LLP Master Data",
+                }
+
+            return {
+                "llpin": row["llpin"],
+                "verified": True,
+                "llp_name": row["llp_name"],
+                "registration_date": row["registration_date"],
+                "roc": row["roc"],
+                "state": row["state"],
+                "district": row["district"],
+                "status": row["status"],
+                "industrial_classification": row["industrial_classification"],
+                "address": row["address"],
+            }
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="LLP lookup failed",
+        ) from exc
